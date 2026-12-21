@@ -1,5 +1,5 @@
 use clap::{Args, Parser};
-use std::sync::LazyLock;
+use std::{path::PathBuf, sync::LazyLock};
 
 static ENV_DESC: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -36,6 +36,10 @@ struct Cli {
     #[arg(long)]
     disable_stdout_timestamps: bool,
 
+    /// Record a bin-tracer trace of the daemon to this path
+    #[arg(long, value_name = "PATH")]
+    trace: Option<PathBuf>,
+
     #[command(flatten)]
     command: CommandFlags,
 }
@@ -69,6 +73,7 @@ pub struct Config {
     pub log_level: log::LevelFilter,
     pub log_to_file: bool,
     pub log_stdout_timestamps: bool,
+    pub trace_path: Option<PathBuf>,
 
     pub command: Command,
 }
@@ -137,6 +142,7 @@ fn create_config() -> Config {
         log_level,
         log_to_file: !app.disable_log_to_file,
         log_stdout_timestamps: !app.disable_stdout_timestamps,
+        trace_path: app.trace,
         command: app.command.into(),
     }
 }

@@ -72,6 +72,7 @@ mullvad-vpn = "*"
 
 [dependencies]
 anyhow = { workspace = true }
+bin-tracer-capture = { path = "../../hackday/bin-tracer/crates/bin-tracer-capture" }
 chrono = { workspace = true }
 clap = { workspace = true }
 either = "1.11"
@@ -118,6 +119,7 @@ tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["chrono"] }
 
 [dev-dependencies]
+bin-tracer-format = { path = "../../hackday/bin-tracer/crates/bin-tracer-format" }
 insta = { workspace = true, features = ["json"] }
 talpid-time = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }

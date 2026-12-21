@@ -1,9 +1,10 @@
+use bin_tracer_capture::{CaptureError, CaptureHandle, CaptureLayer};
 use chrono::{DateTime, Local, TimeDelta};
 use mullvad_logging::{EnvFilter, LevelFilter, silence_crates};
 use rolling_file::{RollingCondition, RollingFileAppender};
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use talpid_logging::rotate_log;
@@ -28,6 +29,9 @@ pub enum Error {
 
     #[error("Unable to rotate daemon log file")]
     RotateLog(#[from] talpid_logging::RotateLogError),
+
+    #[error("Unable to start trace capture: {0}")]
+    TraceCapture(#[from] CaptureError),
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -130,6 +134,7 @@ pub fn is_enabled() -> bool {
 pub struct LogHandle {
     env_filter: Handle<EnvFilter, Registry>,
     log_stream: LogStreamer,
+    capture_handle: CaptureHandle,
     /// A copy of the logfile writer used to manual flushing of buffered logs
     #[cfg(target_os = "android")]
     pub logfile_writer: LogFileWriter,
@@ -160,6 +165,21 @@ impl LogHandle {
     /// Subscribe to new log events.
     pub fn get_log_stream(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.log_stream.tx.subscribe()
+    }
+
+    /// Start recording a bin-tracer trace to `path`.
+    pub fn start_trace_capture(&self, path: impl AsRef<Path>) -> Result<(), CaptureError> {
+        self.capture_handle.start(path)
+    }
+
+    /// Finish the active bin-tracer trace and write its footer.
+    pub fn finish_trace_capture(&self) -> Result<(), CaptureError> {
+        self.capture_handle.finish()
+    }
+
+    /// Whether a bin-tracer trace is currently being recorded.
+    pub fn is_trace_capturing(&self) -> bool {
+        self.capture_handle.is_active()
     }
 }
 
@@ -225,6 +245,16 @@ pub fn init_logger(
     log_location: Option<LogLocation>,
     std_output_timestamp: bool,
 ) -> Result<LogHandle, Error> {
+    init_logger_with_trace(log_level, log_location, std_output_timestamp, None)
+}
+
+/// Initialize a global logger and optionally start a bin-tracer trace capture.
+pub fn init_logger_with_trace(
+    log_level: log::LevelFilter,
+    log_location: Option<LogLocation>,
+    std_output_timestamp: bool,
+    trace_path: Option<&Path>,
+) -> Result<LogHandle, Error> {
     let level_filter = match log_level {
         log::LevelFilter::Off => LevelFilter::OFF,
         log::LevelFilter::Error => LevelFilter::ERROR,
@@ -246,14 +276,21 @@ pub fn init_logger(
     let log_stream = LogStreamer { tx };
 
     let (user_filter, reload_handle) = tracing_subscriber::reload::Layer::new(default_filter);
+    let (capture_layer, capture_handle) = CaptureLayer::new();
+    if let Some(trace_path) = trace_path {
+        capture_handle.start(trace_path)?;
+    }
     let reload_handle = LogHandle {
         env_filter: reload_handle,
         log_stream: log_stream.clone(),
+        capture_handle,
         #[cfg(target_os = "android")]
         logfile_writer: file_writer.clone(),
     };
 
-    let reg = tracing_subscriber::registry().with(user_filter);
+    let reg = tracing_subscriber::registry()
+        .with(user_filter)
+        .with(capture_layer);
     let stdout_formatter = tracing_subscriber::fmt::layer()
         .with_ansi(true)
         .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE);

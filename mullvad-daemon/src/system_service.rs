@@ -109,6 +109,7 @@ async fn run_daemon(
     let config = cli::get_config();
     let (log_location, log_handle) =
         init_daemon_logging(config).expect("Failed to initialize logging");
+    let capture_handle = log_handle.clone();
 
     let daemon = crate::create_daemon(log_location.map(|l| l.directory), log_handle).await?;
 
@@ -122,8 +123,14 @@ async fn run_daemon(
     );
     log::info!("Service started.");
     persistent_service_status.set_running().unwrap();
-    daemon.run().await.map_err(|e| e.display_chain())?;
+    let run_result = daemon.run().await.map_err(|e| e.display_chain());
     log::info!("Stopping service");
+    if capture_handle.is_trace_capturing()
+        && let Err(error) = capture_handle.finish_trace_capture()
+    {
+        log::error!("Failed to finish trace capture: {error}");
+    }
+    run_result?;
     // check if shutdown signal was sent from the system
     Ok(should_restart.load(Ordering::Acquire))
 }

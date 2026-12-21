@@ -69,7 +69,13 @@ async fn run() -> Result<(), String> {
             log::trace!("Using configuration: {:?}", config);
 
             let log_dir = log_location.map(|l| l.directory);
-            run_standalone(log_dir, log_handle).await
+            let result = run_standalone(log_dir, log_handle.clone()).await;
+            if log_handle.is_trace_capturing()
+                && let Err(error) = log_handle.finish_trace_capture()
+            {
+                log::error!("Failed to finish trace capture: {error}");
+            }
+            result
         }
 
         #[cfg(target_os = "linux")]
@@ -89,7 +95,7 @@ async fn run() -> Result<(), String> {
 
         #[cfg(target_os = "windows")]
         cli::Command::RegisterService => {
-            init_logger(config, None)?;
+            init_logger(config, None, None)?;
             system_service::install_service()
                 .inspect(|_| println!("Installed the service."))
                 .map_err(|e| e.display_chain())
@@ -123,10 +129,13 @@ fn init_daemon_logging(
         filename: PathBuf::from("daemon.log"),
     });
 
-    let log_handle = init_logger(config, log_location.clone())?;
+    let log_handle = init_logger(config, log_location.clone(), config.trace_path.as_deref())?;
 
     if let Some(log_location) = log_location.as_ref() {
         log::info!("Logging to {}", log_location.log_path().display());
+    }
+    if let Some(trace_path) = config.trace_path.as_deref() {
+        log::info!("Capturing bin-tracer trace to {}", trace_path.display());
     }
     Ok((log_location, log_handle))
 }
@@ -144,7 +153,7 @@ fn init_early_boot_logging(config: &cli::Config) -> Result<logging::LogHandle, S
 
     // If it's possible to log to the filesystem - attempt to do so, but failing that mustn't stop
     // the daemon from starting here.
-    init_logger(config, log_file_location.clone())
+    init_logger(config, log_file_location.clone(), None)
         .inspect_err(|err| {
             eprintln!(
                 "Failed to initialize early-boot logging to file {location} ",
@@ -154,7 +163,7 @@ fn init_early_boot_logging(config: &cli::Config) -> Result<logging::LogHandle, S
             );
             eprintln!("{err}");
         })
-        .or_else(|_| init_logger(config, None))
+        .or_else(|_| init_logger(config, None, None))
 }
 
 /// Initialize logging to stderr and to file (if provided).
@@ -163,6 +172,7 @@ fn init_early_boot_logging(config: &cli::Config) -> Result<logging::LogHandle, S
 fn init_logger(
     config: &cli::Config,
     log_location: Option<LogLocation>,
+    trace_path: Option<&std::path::Path>,
 ) -> Result<logging::LogHandle, String> {
     #[cfg(unix)]
     if let Some(log_location) = log_location.as_ref() {
@@ -176,9 +186,13 @@ fn init_logger(
 
     exception_logging::enable();
 
-    let log_handle =
-        logging::init_logger(config.log_level, log_location, config.log_stdout_timestamps)
-            .map_err(|e| e.display_chain_with_msg("Unable to initialize logger"))?;
+    let log_handle = logging::init_logger_with_trace(
+        config.log_level,
+        log_location,
+        config.log_stdout_timestamps,
+        trace_path,
+    )
+    .map_err(|e| e.display_chain_with_msg("Unable to initialize logger"))?;
     log_panics::init();
     version::log_version();
     Ok(log_handle)
